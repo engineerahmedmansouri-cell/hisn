@@ -62,10 +62,12 @@ class Ctx:
     def path(self, relative: str) -> str:
         return os.path.join(self.root, relative.lstrip("/")) if self.root else relative
 
+    MAX_READ = 1024 * 1024  # ملف إعداد مش أكبر من ميجا، والحجم ده حد أمان
+
     def read(self, relative: str):
         try:
             with open(self.path(relative), "r", encoding="utf-8", errors="replace") as handle:
-                return handle.read()
+                return handle.read(self.MAX_READ)
         except FileNotFoundError:
             return None
         except OSError:

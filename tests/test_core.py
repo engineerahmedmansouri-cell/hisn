@@ -173,6 +173,12 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(finding.reason.strip())
 
 
+class ReadLimitTests(unittest.TestCase):
+    def test_read_is_capped(self):
+        root = make_root({"/etc/passwd": "x" * (2 * 1024 * 1024)})
+        self.assertEqual(len(Ctx(root).read("/etc/passwd")), Ctx.MAX_READ)
+
+
 class HonestyTests(unittest.TestCase):
     def test_every_non_ok_finding_has_a_reason(self):
         root = make_root({})
