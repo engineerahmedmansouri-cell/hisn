@@ -12,9 +12,23 @@ A check that cannot measure something returns `unknown` and prints the reason. I
 
 That sounds obvious until you watch a scanner report a green board on a machine where every check silently failed to read anything. Hisn is built the other way around: `unknown` is a state you have to resolve, not a blank you get to ignore.
 
+## Known CVEs in the installed packages
+
+Hisn reads the version of the packages it knows a CPE for (OpenSSH, nginx, Apache, PHP, sudo) from the
+package database and asks the official NVD database what it holds for that exact version. The report gains
+a section that says which packages carry known CVEs and how serious they are.
+
+- **No key needed.** NVD's free limit is 5 requests per 30 seconds, so requests are spaced, capped per run
+  (`--nvd-max-queries`, default 4), and duplicates come from memory.
+- **A local cache** at `~/.cache/hisn/nvd.json` holds every answer for seven days. If NVD is down or rate
+  limiting, the last answer is used and the finding says which date it came from. With no data at all the
+  finding is `unknown`, never `ok`.
+- **Only the package name and version leave the machine.**
+- `--no-nvd` turns it off.
+
 ## What it checks
 
-12 checks, all local, no network calls:
+13 checks. Twelve of them are local; the thirteenth asks NVD about installed package versions:
 
 | Area | Checks |
 | --- | --- |
@@ -23,7 +37,7 @@ That sounds obvious until you watch a scanner report a green board on a machine 
 | Network | listening ports and whether they are bound to all interfaces |
 | Kernel | ASLR, TCP syncookies, IP forwarding |
 | Logging | `auditd` present |
-| Updates | pending package updates, by simulation |
+| Updates | pending package updates by simulation, and known CVEs in installed packages from NVD |
 
 ## Run it
 
@@ -62,7 +76,7 @@ python3 bin/hisn audit --root /mnt/target --html report.html
 
 ## Tests
 
-33 tests, no dependencies, run with the standard library:
+46 tests, no dependencies, run with the standard library:
 
 ```bash
 python3 -m unittest discover -s tests -t .

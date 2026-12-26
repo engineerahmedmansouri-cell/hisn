@@ -23,7 +23,9 @@ def _meta(root: str) -> dict:
 
 
 def cmd_audit(args) -> int:
-    findings = run_all(Ctx(root=args.root))
+    findings = run_all(
+        Ctx(root=args.root, nvd_enabled=not args.no_nvd, nvd_max_queries=args.nvd_max_queries)
+    )
     counts = summarize(findings)
     meta = _meta(args.root)
 
@@ -68,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--json", dest="json_path", help="اكتب النتيجة JSON في المسار ده")
     audit.add_argument("--fail-on", choices=["warn", "fail"], help="كود خروج 1 لو فيه حالة كده أو أعلى")
     audit.add_argument("--quiet", action="store_true", help="ماتطبعش النتيجة في الشاشة")
+    audit.add_argument("--no-nvd", action="store_true", help="ماتسألش قاعدة NVD عن الحزم المتثبتة")
+    audit.add_argument("--nvd-max-queries", type=int, default=4, help="حد استعلامات NVD في الفحص (افتراضي 4)")
     audit.set_defaults(func=cmd_audit)
 
     checks = sub.add_parser("checks", help="اعرض الفحوص المتاحة")

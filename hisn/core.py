@@ -12,6 +12,8 @@ import stat
 import subprocess
 from dataclasses import dataclass, field
 
+from . import nvd
+
 OK = "ok"
 WARN = "warn"
 FAIL = "fail"
@@ -55,9 +57,14 @@ class Finding:
 class Ctx:
     """جذر الملفات وأداة تنفيذ الأوامر، عشان الاختبارات تشتغل على شجرة وهمية."""
 
-    def __init__(self, root: str = "/", runner=None):
+    def __init__(self, root: str = "/", runner=None, nvd_fetcher=None, nvd_cache: str = None,
+                 nvd_enabled: bool = True, nvd_max_queries: int = 4):
         self.root = root.rstrip("/") or ""
         self._runner = runner or self._default_runner
+        self.nvd_fetcher = nvd_fetcher
+        self.nvd_cache = nvd_cache or nvd.DEFAULT_CACHE
+        self.nvd_enabled = nvd_enabled
+        self.nvd_max_queries = nvd_max_queries
 
     def path(self, relative: str) -> str:
         return os.path.join(self.root, relative.lstrip("/")) if self.root else relative
@@ -540,6 +547,109 @@ def check_pending_updates(ctx: Ctx) -> Finding:
     )
 
 
+
+
+def _installed_versions(ctx: Ctx):
+    """إصدارات الحزم اللي عندنا لها CPE، من قاعدة بيانات مدير الحزم."""
+    text = ctx.read("/var/lib/dpkg/status")
+    if text is None:
+        return []
+    found = []
+    package = None
+    for line in text.splitlines():
+        if line.startswith("Package: "):
+            package = line.split(": ", 1)[1].strip()
+        elif line.startswith("Version: ") and package:
+            version = line.split(": ", 1)[1].strip()
+            base = version.split("-")[0].split(":")[-1]
+            if package in nvd.CPE_NAMES and base.count(".") >= 1:
+                found.append((package, base))
+            package = None
+    return found
+
+
+def check_package_cves(ctx: Ctx) -> Finding:
+    """ثغرات معروفة في الحزم المتثبتة، من قاعدة NVD الرسمية."""
+    if not ctx.nvd_enabled:
+        return Finding(
+            "packages.cve", "ثغرات معروفة في الحزم المتثبتة", "التحديثات", UNKNOWN,
+            "سؤال NVD مقفول في التشغيل ده.",
+            fix="شغّل من غير --no-nvd لو عايز القسم ده.",
+            verify="hisn audit",
+        )
+    packages = _installed_versions(ctx)
+    if not packages:
+        return Finding(
+            "packages.cve", "ثغرات معروفة في الحزم المتثبتة", "التحديثات", UNKNOWN,
+            "مفيش حزم معروفة الإصدار في قاعدة بيانات مدير الحزم.",
+            fix="اتأكد إن النظام Debian أو Ubuntu وإن /var/lib/dpkg/status مقروء.",
+            verify="dpkg -l | head",
+        )
+
+    result = nvd.lookup(
+        packages,
+        fetcher=ctx.nvd_fetcher,
+        cache_path=ctx.nvd_cache,
+        max_queries=ctx.nvd_max_queries,
+    )
+    meta = result["meta"]
+    usable = [item for item in result["items"] if item.get("source") in ("live", "cache")]
+    if not usable:
+        return Finding(
+            "packages.cve", "ثغرات معروفة في الحزم المتثبتة", "التحديثات", UNKNOWN,
+            "قاعدة NVD مش متاحة ومفيش كاش محفوظ، فمفيش قياس.",
+            why="من غير بيانات NVD، الحزم المتثبتة ممكن تحمل ثغرات معروفة ومش هنشوفها.",
+            fix="شغّل الأداة تاني لما الشبكة تبقى متاحة، أو املأ الكاش بـ hisn nvd-refresh.",
+            verify="hisn audit --json",
+            evidence=f"failed={meta['failed']}",
+        )
+
+    critical = []
+    high = []
+    for item in result["items"]:
+        for cve in item["cves"]:
+            label = f"{cve['id']} ({item['package']} {item['version']}, CVSS {cve['score']})"
+            if cve["severity"] == "critical":
+                critical.append(label)
+            elif cve["severity"] == "high":
+                high.append(label)
+
+    source_text = (
+        "البيانات من NVD الآن."
+        if meta["source"] == "live"
+        else f"البيانات من كاش بتاريخ {meta['cache_date'] or 'غير معروف'}."
+    )
+
+    if critical or high:
+        top = (critical + high)[:5]
+        return Finding(
+            "packages.cve", "ثغرات معروفة في الحزم المتثبتة", "التحديثات", FAIL,
+            f"{len(critical)} ثغرة حرجة و{len(high)} عالية في الحزم المتثبتة. {source_text}",
+            why="حزمة بإصدار قديم معناها ثغرة معروفة ومتاحة للاستغلال، والتصليح غالباً تحديث واحد.",
+            fix="apt update && apt upgrade\nوبعدها راجع: apt list --upgradable",
+            verify="hisn audit --json | jq '.findings[] | select(.id==\"packages.cve\")'",
+            evidence="; ".join(top),
+        )
+
+    if result["vulnerable"]:
+        names = [f"{item['package']} {item['version']}" for item in result["vulnerable"]][:5]
+        return Finding(
+            "packages.cve", "ثغرات معروفة في الحزم المتثبتة", "التحديثات", WARN,
+            f"ثغرات متوسطة أو منخفضة في: {', '.join(names)}. {source_text}",
+            why="الثغرة المتوسطة بتتحول لخطيرة لما تتجمع مع إعداد تاني، والتحديث أرخص من التحليل.",
+            fix="apt update && apt upgrade",
+            verify="apt list --upgradable",
+            evidence="; ".join(names),
+        )
+
+    return Finding(
+        "packages.cve", "ثغرات معروفة في الحزم المتثبتة", "التحديثات", OK,
+        f"مفيش ثغرات معروفة في {meta['checked']} حزمة اتسأل عنها. {source_text}",
+        fix="مفيش حاجة مطلوبة.",
+        verify="hisn audit --json",
+        evidence=f"checked={meta['checked']}",
+    )
+
 CHECKS = [
     check_ssh_password_auth,
     check_ssh_root_login,
@@ -553,6 +663,7 @@ CHECKS = [
     check_ip_forward,
     check_auditd,
     check_pending_updates,
+    check_package_cves,
 ]
 
 
